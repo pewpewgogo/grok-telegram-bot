@@ -20,6 +20,7 @@ class BotHub:
         self.grok = grok
         self.bot_kwargs = bot_kwargs or {}
         self.workers: dict[int, Worker] = {}
+        self.events = None  # agent.WebhookNotifier when WEBHOOK_URL is set
 
     @staticmethod
     async def probe(token: str, **bot_kwargs) -> tuple[int, str]:
@@ -33,7 +34,7 @@ class BotHub:
 
     async def start_worker(self, rec: BotRecord) -> Worker:
         await self.stop_worker(rec.bot_id)
-        ctx = WorkerContext(self.settings, self.storage, self.grok, rec.bot_id)
+        ctx = WorkerContext(self.settings, self.storage, self.grok, rec.bot_id, events=self.events)
         w = Worker.create(ctx, rec.token, **self.bot_kwargs)
         await w.start()
         self.workers[rec.bot_id] = w

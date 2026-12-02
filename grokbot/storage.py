@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS pending (
     business_connection_id TEXT,
     text                   TEXT NOT NULL,
     context                TEXT,         -- what triggered it (for regeneration)
-    status                 TEXT NOT NULL DEFAULT 'pending',  -- pending|sent|discarded|failed
+    status                 TEXT NOT NULL DEFAULT 'pending',  -- pending|sending|sent|discarded|failed
     owner_card_message_id  INTEGER,
     created_at             REAL NOT NULL
 );
@@ -208,6 +208,23 @@ class Storage:
             return
         self._exec(f"UPDATE pending SET {sets} WHERE id=?", (*[v for k, v in fields.items() if k in allowed], pid))
 
+    def claim_pending(self, pid: int) -> bool:
+        """Atomically move a draft from 'pending' to 'sending'. Only one caller can win,
+        so a double tap or the owner and an agent confirming at once never sends twice."""
+        return self._exec("UPDATE pending SET status='sending' WHERE id=? AND status='pending'", (pid,)).rowcount == 1
+
+    def list_drafts(self, bot_ids: list[int], status: str | None = "pending", limit: int = 50) -> list[dict]:
+        if not bot_ids:
+            return []
+        sql = (f"SELECT id, bot_id, chat_id, reply_to_message_id, text, status, created_at FROM pending "
+               f"WHERE bot_id IN ({','.join('?' * len(bot_ids))})")
+        params: list[Any] = list(bot_ids)
+        if status:
+            sql += " AND status=?"
+            params.append(status)
+        rows = self._all(sql + " ORDER BY id DESC LIMIT ?", (*params, limit))
+        return [dict(r) for r in rows]
+
     # ---- owner edit state -------------------------------------------------
     def set_editing(self, bot_id: int, pid: int | None) -> None:
         self._exec("INSERT INTO owner_state(bot_id, editing_pending_id) VALUES(?,?) "
@@ -231,6 +248,11 @@ class Storage:
                          "ORDER BY id DESC LIMIT ?", (bot_id, chat_id, limit))
         return [dict(r) for r in reversed(rows)]
 
+    def get_messages(self, bot_id: int, chat_id: int, limit: int = 20) -> list[dict]:
+        rows = self._all("SELECT role, author, text, ts FROM history WHERE bot_id=? AND chat_id=? "
+                         "ORDER BY id DESC LIMIT ?", (bot_id, chat_id, limit))
+        return [dict(r) for r in reversed(rows)]
+
     def clear_history(self, bot_id: int, chat_id: int | None = None) -> None:
         if chat_id is None:
             self._exec("DELETE FROM history WHERE bot_id=?", (bot_id,))
@@ -245,4 +267,8 @@ class Storage:
 
     def list_chats(self, bot_id: int) -> list[dict]:
         return [dict(r) for r in self._all(
-            "SELECT chat_id, title, type, active FROM chats WHERE bot_id=? ORDER BY last_seen DESC", (bot_id,))]
+            "SELECT chat_id, title, type, active, last_seen FROM chats WHERE bot_id=? ORDER BY last_seen DESC",
+            (bot_id,))]
+
+    def has_chat(self, bot_id: int, chat_id: int) -> bool:
+        return self._one("SELECT 1 FROM chats WHERE bot_id=? AND chat_id=?", (bot_id, chat_id)) is not None

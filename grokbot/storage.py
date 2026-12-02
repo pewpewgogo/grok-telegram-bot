@@ -100,6 +100,12 @@ class Storage:
             self._db.executescript(SCHEMA)
             self._db.commit()
 
+    def ensure_schema(self, script: str) -> None:
+        """Run extra DDL on this database. Used by the Bot API plugin for update storage."""
+        with self._lock:
+            self._db.executescript(script)
+            self._db.commit()
+
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
             cur = self._db.execute(sql, params)

@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "grokbot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "BOT", "class_name": "BotDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotDO"] }],
+  // Plain settings. Secrets (BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, XAI_API_KEY, CLAIM_CODE,
+  // AGENT_API_TOKEN, WEBHOOK_BEARER, WEBHOOK_HEADERS) are set with `wrangler secret put`.
+  "vars": {
+    "OWNER_ID": "",
+    "GROK_MODEL": "grok-4",
+    "HISTORY_LIMIT": "20",
+    "WEBHOOK_URL": "",
+    "WEBHOOK_FORMAT": "json",
+    "WEBHOOK_MAX_PER_HOUR": "180",
+    "AGENT_ALLOW_SEND": "false"
+  }
+}

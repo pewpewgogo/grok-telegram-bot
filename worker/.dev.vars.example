@@ -1,0 +1,7 @@
+# Copy to .dev.vars for `npx wrangler dev`. Never commit .dev.vars.
+BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+XAI_API_KEY=
+OWNER_ID=
+AGENT_API_TOKEN=
+WEBHOOK_BEARER=

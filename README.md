@@ -150,6 +150,8 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 
 Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
 
+To run one bot with no server at all, use the Cloudflare Worker version in [`worker/`](worker/README.md). It keeps the owner lock, confirm-before-send, the routine webhook and the agent tools, and runs on Telegram webhooks instead of polling.
+
 ### Setup
 
 You need a bot token from [@BotFather](https://t.me/BotFather) (`/newbot`). In managed mode, the factory bot needs its own token as well. You also need an xAI API key from [console.x.ai](https://console.x.ai). Owners can use their own key with `/setkey`. Your Telegram user id, from [@userinfobot](https://t.me/userinfobot), is optional in self mode.

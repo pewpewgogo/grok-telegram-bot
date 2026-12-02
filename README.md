@@ -261,7 +261,7 @@ The standalone tests and the plugin tests can share one environment. `aiogram` 3
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests/test_bot.py tests/test_grok.py
+pytest tests/test_bot.py tests/test_grok.py tests/test_agent.py
 ```
 
 ```bash

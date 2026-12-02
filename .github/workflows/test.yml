@@ -15,7 +15,7 @@ jobs:
       - name: Install the standalone app and test tools
         run: pip install -r requirements-dev.txt
       - name: Run standalone tests
-        run: pytest tests/test_bot.py tests/test_grok.py
+        run: pytest tests/test_bot.py tests/test_grok.py tests/test_agent.py
 
   plugin:
     runs-on: ubuntu-latest

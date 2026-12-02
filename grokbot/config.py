@@ -1,6 +1,7 @@
 """Configuration loaded from environment variables (and an optional .env file)."""
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,23 @@ def _int_set(v: str | None) -> set[int]:
     return {int(x) for x in (v or "").replace(" ", "").split(",") if x}
 
 
+def _bool(v: str | None) -> bool:
+    return (v or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _json_dict(v: str | None) -> dict[str, str]:
+    v = (v or "").strip()
+    if not v:
+        return {}
+    try:
+        d = json.loads(v)
+    except ValueError:
+        raise SystemExit("WEBHOOK_HEADERS must be a JSON object, e.g. {\"Authorization\": \"Bearer ...\"}")
+    if not isinstance(d, dict):
+        raise SystemExit("WEBHOOK_HEADERS must be a JSON object")
+    return {str(k): str(x) for k, x in d.items()}
+
+
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful assistant replying on behalf of the bot owner in Telegram chats. "
     "Write short, natural replies in the language of the conversation. "
@@ -50,6 +68,16 @@ class Settings:
     db_path: str = "data/grokbot.sqlite3"
     history_limit: int = 20
     log_level: str = "INFO"
+    # --- agent integration (optional) ---
+    webhook_url: str | None = None            # POST a small JSON here for each message that needs a reply
+    webhook_headers: dict[str, str] = field(default_factory=dict)  # extra headers, e.g. Authorization
+    webhook_format: str = "json"              # "json" = payload as body; "text" = {"text": "<payload json>"}
+    webhook_max_per_hour: int = 180           # events beyond this are not posted (owner still gets the card)
+    agent_api_port: int | None = None         # serve agent tools (MCP + JSON) on this port; unset = off
+    agent_api_host: str = "127.0.0.1"
+    agent_api_token: str | None = None        # bearer token the agent must send
+    agent_allow_send: bool = False            # let the agent send a draft without the Telegram Send button
+    agent_owners: set[int] = field(default_factory=set)  # bots of these owners are exposed; empty = self bot
 
     @classmethod
     def from_env(cls, dotenv: bool = True) -> "Settings":
@@ -69,6 +97,15 @@ class Settings:
             db_path=e.get("DB_PATH", "data/grokbot.sqlite3"),
             history_limit=int(e.get("HISTORY_LIMIT", "20")),
             log_level=e.get("LOG_LEVEL", "INFO"),
+            webhook_url=(e.get("WEBHOOK_URL") or "").strip() or None,
+            webhook_headers=_json_dict(e.get("WEBHOOK_HEADERS")),
+            webhook_format=e.get("WEBHOOK_FORMAT", "json").strip().lower(),
+            webhook_max_per_hour=int(e.get("WEBHOOK_MAX_PER_HOUR", "180")),
+            agent_api_port=_int_or_none(e.get("AGENT_API_PORT")),
+            agent_api_host=e.get("AGENT_API_HOST", "127.0.0.1").strip(),
+            agent_api_token=(e.get("AGENT_API_TOKEN") or "").strip() or None,
+            agent_allow_send=_bool(e.get("AGENT_ALLOW_SEND")),
+            agent_owners=_int_set(e.get("AGENT_OWNERS")),
         )
         s.validate()
         return s
@@ -80,3 +117,19 @@ class Settings:
             raise SystemExit("MODE=self requires BOT_TOKEN")
         if self.mode == "managed" and not self.manager_bot_token:
             raise SystemExit("MODE=managed requires MANAGER_BOT_TOKEN")
+        if self.webhook_format not in ("json", "text"):
+            raise SystemExit("WEBHOOK_FORMAT must be 'json' or 'text'")
+        if self.agent_api_port and len(self.agent_api_token or "") < 16:
+            raise SystemExit("AGENT_API_PORT requires AGENT_API_TOKEN (at least 16 characters)")
+
+    def agent_can_see(self, owner_id: int | None, managed: bool) -> bool:
+        """Whether a bot's chats/drafts may go to the webhook and agent tools.
+
+        With AGENT_OWNERS set, only bots owned by those users. Otherwise only the
+        self-hosted bot (BOT_TOKEN), never bots other people registered via the factory.
+        """
+        if owner_id is None:
+            return False
+        if self.agent_owners:
+            return owner_id in self.agent_owners
+        return not managed

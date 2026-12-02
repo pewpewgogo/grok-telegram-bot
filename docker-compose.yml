@@ -5,3 +5,7 @@ services:
     volumes:
       - ./data:/app/data
     restart: unless-stopped
+    # Uncomment to reach the agent tools (set AGENT_API_HOST=0.0.0.0 in .env).
+    # Keep it on localhost and put an HTTPS proxy in front of it.
+    # ports:
+    #   - "127.0.0.1:8080:8080"

@@ -145,13 +145,8 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 
 | Mode | Who runs the server | Owner is |
 | --- | --- | --- |
-<<<<<<< ours
-| `self` | You run your own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
-| `managed` | You run a factory bot such as @grok_bot_father_agent; users create their bot with one button, or paste a BotFather token, and it runs on your server | The Telegram user who registered the bot |
-=======
 | `self` | The user runs their own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
 | `managed` | You run a factory bot such as [@grok_bot_father_agent](https://t.me/grok_bot_father_agent); users create their bot with one button and it runs on your server | The Telegram user who registered the token |
->>>>>>> theirs
 
 Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
 

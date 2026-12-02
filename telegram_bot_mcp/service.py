@@ -49,15 +49,11 @@ NO_PROMPT = (
     "This server only sends after the person approves a confirmation prompt "
     "(TELEGRAM_REQUIRE_HUMAN_CONFIRM), and this app cannot show one. Nothing was sent."
 )
-CLAIM_TEXT = "You are now the owner of this bot. It will not run commands from anyone else."
-WRONG_DATABASE = (
-    "This database belongs to a different bot. "
-    "Point TELEGRAM_DB_PATH at a new file before using another bot token."
+TOKEN_IN_USE = (
+    "Another process is polling this bot token or a webhook is set. Give the plugin its own bot token; "
+    "do not share one with a running grokbot"
 )
-
-
-class WrongDatabase(Exception):
-    """The SQLite file was already bound to another bot id."""
+CLAIM_TEXT = "You are now the owner of this bot. It will not run commands from anyone else."
 WRONG_DATABASE = (
     "This database belongs to a different bot. "
     "Point TELEGRAM_DB_PATH at a new file before using another bot token."
@@ -233,8 +229,13 @@ class Service:
             except asyncio.CancelledError:
                 raise
             except BotApiError as exc:
-                log.warning("getUpdates failed: %s", redact(str(exc), [self.config.token]))
-                await self._sleep(2)
+                message = redact(str(exc), [self.config.token])
+                if "Conflict" in message:
+                    log.error("getUpdates failed: %s. %s", message, TOKEN_IN_USE)
+                    await self._sleep(30)
+                else:
+                    log.warning("getUpdates failed: %s", message)
+                    await self._sleep(2)
                 continue
             for update in updates:
                 try:

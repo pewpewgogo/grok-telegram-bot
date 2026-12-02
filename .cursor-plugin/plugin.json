@@ -50,9 +50,9 @@
       "TELEGRAM_REQUIRE_HUMAN_CONFIRM": {
         "type": "string",
         "title": "Require a confirmation prompt",
-        "description": "Set to 1 to refuse sending when this app cannot show you the server's own confirmation prompt.",
+        "description": "On by default: sending is refused when this app cannot show you the server's own confirmation prompt. Set to 0 only if you accept the agent's draft step as the only check.",
         "enum": ["0", "1"],
-        "default": "0"
+        "default": "1"
       }
     },
     "required": ["TELEGRAM_BOT_TOKEN"]

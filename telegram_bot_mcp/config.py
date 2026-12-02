@@ -16,6 +16,11 @@ def _flag(name: str) -> bool:
     return _raw(name) == "1"
 
 
+def _flag_default_on(name: str) -> bool:
+    """On unless the variable is exactly 0. Unset or an unfilled ${...} placeholder means on."""
+    return _raw(name) != "0"
+
+
 @dataclass(frozen=True)
 class Allowlist:
     """Chats that may receive a message. Empty means none. '*' means any chat."""
@@ -106,7 +111,7 @@ class Config:
             enable_writes=_flag("TELEGRAM_ENABLE_WRITES"),
             allowlist=Allowlist.parse(_raw("TELEGRAM_SEND_ALLOWLIST")),
             max_sends_per_hour=max_sends,
-            require_human_confirm=_flag("TELEGRAM_REQUIRE_HUMAN_CONFIRM"),
+            require_human_confirm=_flag_default_on("TELEGRAM_REQUIRE_HUMAN_CONFIRM"),
             db_path=_raw("TELEGRAM_DB_PATH") or "data/telegram-bot.sqlite3",
             api_base=(_raw("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/"),
             poll_timeout=poll_timeout,

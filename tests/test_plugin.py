@@ -488,3 +488,36 @@ def test_an_older_update_table_is_kept_for_its_bot(tmp_path):
 def test_allowlist_star_matches_any_chat():
     allow = Allowlist.parse("*, @Ada")
     assert allow.refusal(99, None) is None
+
+
+def test_human_confirmation_is_on_unless_turned_off(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.delenv("TELEGRAM_REQUIRE_HUMAN_CONFIRM", raising=False)
+    assert Config.from_env().require_human_confirm is True
+    monkeypatch.setenv("TELEGRAM_REQUIRE_HUMAN_CONFIRM", "${TELEGRAM_REQUIRE_HUMAN_CONFIRM}")
+    assert Config.from_env().require_human_confirm is True
+    monkeypatch.setenv("TELEGRAM_REQUIRE_HUMAN_CONFIRM", "1")
+    assert Config.from_env().require_human_confirm is True
+    monkeypatch.setenv("TELEGRAM_REQUIRE_HUMAN_CONFIRM", "0")
+    assert Config.from_env().require_human_confirm is False
+
+
+async def test_polling_conflict_names_the_shared_token(caplog):
+    api = FakeApi()
+
+    async def conflict(offset, timeout, allowed_updates):
+        raise BotApiError("Telegram getUpdates failed: Conflict: terminated by other getUpdates request")
+
+    api.get_updates = conflict
+    service, _api, _clock = make_service(api=api)
+    pauses: list[float] = []
+
+    async def pause(seconds):
+        pauses.append(seconds)
+        service.stop()
+
+    service._sleep = pause
+    with caplog.at_level(logging.ERROR, logger="telegram_bot_mcp"):
+        await service.poll_forever()
+    assert pauses == [30]
+    assert "its own bot token" in caplog.text

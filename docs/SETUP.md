@@ -10,6 +10,8 @@ There are **two ways** to get your own Grok bot. Both give you the same bot: it 
 | Time | ~1 minute | ~3 minutes (2a) · ~10 minutes (2b) |
 | New token | `/mybots` → 🔑 New token | `/revoke` in @BotFather, then paste the new token (2a) or update `.env` (2b) |
 
+**No server at all?** Run your own bot (option 2) as a Cloudflare Worker instead: Telegram calls it by webhook and nothing has to stay on. See [worker/README.md](../worker/README.md).
+
 Part B at the end is for the operator who runs @grok_bot_father_agent.
 
 ---

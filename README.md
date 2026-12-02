@@ -37,7 +37,7 @@ To turn it on, set `TELEGRAM_ENABLE_WRITES` to `1` and set an allowlist:
 | `TELEGRAM_ENABLE_WRITES` | `0` | `1` registers `send_message` and `edit_message`. |
 | `TELEGRAM_SEND_ALLOWLIST` | empty | The only chats that may receive a message: `@usernames` and numeric ids, separated by commas. `*` allows any chat. Empty means nothing can be sent. |
 | `TELEGRAM_MAX_SENDS_PER_HOUR` | `20` | Sends and edits allowed in any one hour. |
-| `TELEGRAM_REQUIRE_HUMAN_CONFIRM` | `0` | `1` refuses to send when the host app cannot show you a confirmation prompt. |
+| `TELEGRAM_REQUIRE_HUMAN_CONFIRM` | `1` | Refuses to send when the host app cannot show you the server's own confirmation prompt. `0` turns this off and leaves the agent's draft step as the only check. |
 
 The server enforces these limits itself. A message the bot receives can try to talk the agent into sending something. It cannot talk the server out of its allowlist. The narrower the allowlist, the less a mistake can do. `*` leaves the agent as the only judge of who gets a message.
 
@@ -48,7 +48,7 @@ A send takes two calls:
 
 A draft works once and expires after ten minutes. If the second call changes the chat or the text, the draft is discarded. `edit_message` works the same way, and its draft also includes the message id.
 
-If the host app supports MCP elicitation, the server also shows you its own prompt before the second call sends. The prompt names the recipient and shows the text. The answer goes from the app to the server, not through the agent. If the app cannot show a prompt, the draft is the only check, unless you set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=1`.
+If the host app supports MCP elicitation, the server also shows you its own prompt before the second call sends. The prompt names the recipient and shows the text. The answer goes from the app to the server, not through the agent. If the app cannot show a prompt, nothing is sent. The draft step alone cannot prove you said yes, because the agent makes both calls. Set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=0` only if you accept that.
 
 Every write is logged to stderr as one line with the tool, the chat id, and the message id. The text is not logged. The bot token is removed from error text.
 
@@ -77,6 +77,8 @@ You need Python 3.11 or newer and a bot token from @BotFather (`/newbot`).
 In Cursor, install this repository as a plugin and set the variables under Plugins, Configure. The required one is `TELEGRAM_BOT_TOKEN`. The values are not in the repo.
 
 `mcp.json` starts `python3 ${CURSOR_PLUGIN_ROOT}/bin/start.py`. On first launch that script installs `requirements-plugin.txt` into `.plugin-deps/` with pip. It keeps that output off stdout, and it does not pass `TELEGRAM_*` variables, or any value that contains the bot token, to pip. Later launches reuse the install until the requirements file changes. Set `TELEGRAM_MCP_SKIP_INSTALL=1` to fail instead of installing.
+
+**Use a bot token that nothing else is polling.** Telegram delivers each update to only one `getUpdates` caller, and returns 409 Conflict when two run at once or a webhook is set. Do not give the plugin the same token as a running `grokbot` (self or managed). The two would take each other's updates, and the owner's Send button presses could be lost. Create a separate bot for the plugin.
 
 The SQLite file (`data/telegram-bot.sqlite3`, or `TELEGRAM_DB_PATH`) holds the bot token, the claim code, and message text. Keep that file private. It is gitignored.
 
@@ -124,6 +126,7 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 - The token stays in plugin settings and in the local database. It is not written to logs, and error strings that would have contained it are redacted.
 - Message text is stored so you can read it later. It is not written to logs.
 - Sending is off until you set `TELEGRAM_ENABLE_WRITES=1`.
+- A send needs your yes in the app's own confirmation prompt. Apps that cannot show one cannot send, unless you set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=0`.
 - An empty allowlist sends nothing. `*` is the wide setting.
 - Drafts expire after ten minutes and are thrown away if the chat or the text changes.
 - Non-owners cannot change who owns the bot and cannot make it send.
@@ -143,7 +146,7 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 | Mode | Who runs the server | Owner is |
 | --- | --- | --- |
 | `self` | You run your own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
-| `managed` | You run a factory bot; people send it their BotFather token and their bot runs on your server | The Telegram user who registered the token |
+| `managed` | You run a factory bot such as @grok_bot_father_agent; users create their bot with one button, or paste a BotFather token, and it runs on your server | The Telegram user who registered the bot |
 
 Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
 
@@ -181,12 +184,19 @@ Open the bot and press Start. If `OWNER_ID` is empty, the logs print `https://t.
 
 ```env
 MODE=managed
-MANAGER_BOT_TOKEN=987654321:BB...
-MANAGER_ALLOWED_USERS=
+MANAGER_BOT_TOKEN=987654321:BB...   # e.g. @grok_bot_father_agent, with Bot Management enabled in @BotFather
+MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to create bots
 XAI_API_KEY=xai-...
 ```
 
-A person opens the factory bot, sends `/newbot`, and pastes their BotFather token. The factory deletes that message, checks the token, makes that person the owner, and starts the bot. `/mybots` stops, starts, or removes their bots. A token already registered by someone else is refused.
+Users pick one of two options in the factory bot:
+
+1. **🤖 Create my Grok bot (managed bot):** Telegram creates the bot (managed bots, Bot API 9.6), and the factory fetches its token itself. No BotFather and no token handling.
+2. **🔑 Use my own bot:** the user creates a bot in @BotFather and pastes its token. They can also self-host it with `MODE=self` instead.
+
+Either way the user becomes the owner and the bot starts. `/mybots` lets users stop, start or remove a bot, and rotate the token of a managed bot.
+
+**Step-by-step guide for users and the operator: [docs/SETUP.md](docs/SETUP.md).**
 
 ### Owner commands
 

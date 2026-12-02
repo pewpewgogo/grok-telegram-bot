@@ -9,7 +9,7 @@ import signal
 from .config import Settings
 from .grok import GrokClient
 from .hub import BotHub
-from .manager import build_manager
+from .manager import build_manager, enable_bot_management
 from .storage import Storage
 
 log = logging.getLogger("grokbot")
@@ -55,7 +55,8 @@ async def run(settings: Settings) -> None:
                     log.exception("failed to start @%s", rec.username)
         dp, mbot = build_manager(hub, settings.manager_bot_token)
         me = await mbot.get_me()
-        log.info("manager bot @%s is running", me.username)
+        await enable_bot_management(mbot)
+        log.info("manager bot @%s is running. Users create bots at https://t.me/%s", me.username, me.username)
         manager_task = asyncio.create_task(dp.start_polling(mbot, handle_signals=False))
 
     await stop.wait()

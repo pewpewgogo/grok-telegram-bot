@@ -1,0 +1,95 @@
+# Grok Telegram Bot
+
+A Telegram bot powered by **xAI Grok** that:
+
+- **Belongs to one owner.** It remembers its owner's Telegram user id and executes commands only from them. Commands from anyone else are never executed or answered; the owner just gets a "🚫 Ignored command from …" notice.
+- **Listens to everything that happens to it:** direct messages, mentions and replies in groups (or every group message, if you want), edited messages, channel posts, being added to or removed from chats, member changes, reactions, and Telegram Business chats.
+- **Never sends anything without confirmation.** For every incoming message it drafts a reply with Grok and sends the owner a card with **✅ Send / ✏️ Edit / 🔄 Regenerate / ❌ Discard** buttons. Nothing reaches anyone else until the owner presses Send.
+
+## Two ways to run it
+
+| Mode | Who runs the server | Owner is |
+|---|---|---|
+| `self` | The user runs their own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
+| `managed` | You run a "factory" bot; users send it their BotFather token and their bot runs on your server | The Telegram user who registered the token |
+
+Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
+
+## Setup
+
+You need:
+
+1. **A bot token** from [@BotFather](https://t.me/BotFather) (`/newbot`). In managed mode, one more token for the factory bot.
+2. **An xAI API key** from [console.x.ai](https://console.x.ai). Owners can also use their own with `/setkey`.
+3. **Your Telegram user id** (optional, self mode) from [@userinfobot](https://t.me/userinfobot).
+
+```bash
+cp .env.example .env      # fill in the values
+pip install -r requirements.txt
+python -m grokbot
+```
+
+Or with Docker:
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
+
+Data (owners, drafts, chat history) is stored in SQLite at `data/grokbot.sqlite3`.
+
+### Self mode
+
+```env
+MODE=self
+BOT_TOKEN=123456789:AA...
+OWNER_ID=111111111
+XAI_API_KEY=xai-...
+```
+
+Open your bot and press **Start**. If you left `OWNER_ID` empty, the logs print `https://t.me/<bot>?start=<code>`; open that link to become the owner. The code works only once.
+
+### Managed mode
+
+```env
+MODE=managed
+MANAGER_BOT_TOKEN=987654321:BB...
+MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to register bots
+XAI_API_KEY=xai-...
+```
+
+A user opens the factory bot and sends `/newbot`, then pastes their BotFather token. The factory deletes the token message, checks it with Telegram, makes that user the owner and starts the bot. Then the user opens their bot and presses **Start**. `/mybots` lets them stop, start or remove their bots. A token already registered by someone else is refused.
+
+## Owner commands (in a private chat with the bot)
+
+| Command | What it does |
+|---|---|
+| `/status` | Settings and number of pending drafts |
+| `/pending` | Shows drafts waiting for confirmation again |
+| `/chats` | Chats the bot knows, with ids |
+| `/say <chat_id> <text>` | Prepares a message; you confirm before it's sent |
+| `/draft <chat_id> <instruction>` | Grok writes a message for that chat; you confirm |
+| `/prompt <text>` / `/prompt reset` | Grok's system prompt for this bot |
+| `/autodraft on\|off` | Draft automatically, or show "🤖 Draft with Grok / ✏️ Write reply" buttons |
+| `/groupmode mentions\|all` | In groups, react to mentions and replies only, or to every message |
+| `/setkey <key>` / `/setkey clear` | Use your own xAI key (the message is deleted) |
+| `/clear` | Forget conversation history |
+| `/cancel` | Stop editing a draft |
+
+Any other text you send the bot privately is a chat with Grok that only you see.
+
+## Telegram notes
+
+- **Groups:** by default Telegram shows bots only commands, mentions and replies. To see every message, turn off privacy mode in BotFather (`/setprivacy` → Disable) or make the bot an admin, then use `/groupmode all`.
+- **Member changes and reactions** arrive only when the bot is an admin of the group.
+- **Telegram Business:** connect the bot in Telegram → Settings → Telegram Business → Chatbots. The bot then drafts replies to your personal chats and sends them **as you**, again only after you press Send. Connections from anyone but the owner are ignored.
+- The bot can message you only after you've pressed **Start** in it.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests run real aiogram dispatching against a fake Telegram API and a fake Grok. They cover the owner lock, the confirm-before-send flow, group mentions, business chats, the ownership claim and managed registration.

@@ -303,7 +303,7 @@ def build_router(ctx: WorkerContext) -> Router:
                 await bot.leave_chat(chat_id)
                 ctx.storage.touch_chat(ctx.bot_id, chat_id, None, "group", active=False)
                 await cq.answer("Left the chat")
-                if cq.message:
+                if isinstance(cq.message, Message):
                     await cq.message.edit_reply_markup(reply_markup=None)
             except Exception as e:
                 await cq.answer(f"Failed: {e}", show_alert=True)

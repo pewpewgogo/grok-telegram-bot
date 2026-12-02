@@ -11,7 +11,7 @@ A Telegram bot powered by **xAI Grok** that:
 | Mode | Who runs the server | Owner is |
 |---|---|---|
 | `self` | The user runs their own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
-| `managed` | You run a "factory" bot; users send it their BotFather token and their bot runs on your server | The Telegram user who registered the token |
+| `managed` | You run a "factory" bot such as @grok_bot_father_agent; users create their bot with one button and it runs on your server | The Telegram user who registered the token |
 
 Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
 
@@ -53,12 +53,14 @@ Open your bot and press **Start**. If you left `OWNER_ID` empty, the logs print 
 
 ```env
 MODE=managed
-MANAGER_BOT_TOKEN=987654321:BB...
-MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to register bots
+MANAGER_BOT_TOKEN=987654321:BB...   # e.g. @grok_bot_father_agent, with Bot Management enabled in @BotFather
+MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to create bots
 XAI_API_KEY=xai-...
 ```
 
-A user opens the factory bot and sends `/newbot`, then pastes their BotFather token. The factory deletes the token message, checks it with Telegram, makes that user the owner and starts the bot. Then the user opens their bot and presses **Start**. `/mybots` lets them stop, start or remove their bots. A token already registered by someone else is refused.
+Users open the factory bot, tap **🤖 Create my Grok bot**, and confirm. Telegram creates the bot (using the managed bots feature from Bot API 9.6), the factory fetches its token, makes that user the owner and starts it. No BotFather or token handling is needed. Pasting an existing BotFather token also works. `/mybots` lets users stop, start, rotate the token or remove a bot.
+
+**Step-by-step guide for users and the operator: [docs/SETUP.md](docs/SETUP.md).**
 
 ## Owner commands (in a private chat with the bot)
 

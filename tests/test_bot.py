@@ -289,3 +289,56 @@ async def test_manager_registers_bot_with_owner(monkeypatch):
     await dp.feed_update(mbot, msg_update(STRANGER, STRANGER, token))
     assert st.get_bot(42424242).owner_id == OWNER
     assert "already registered" in msession.sent(STRANGER)[-1].text
+
+
+async def test_managed_bot_created_via_telegram(monkeypatch):
+    from aiogram.methods import GetManagedBotToken, ReplaceManagedBotToken
+    started = []
+
+    async def fake_start(self):
+        started.append(self.ctx.bot_id)
+    monkeypatch.setattr(Worker, "start", fake_start)
+
+    class FactorySession(FakeSession):
+        async def make_request(self, bot, method, timeout=None):
+            if isinstance(method, GetManagedBotToken):
+                self.calls.append(method)
+                return f"{method.user_id}:" + "T" * 35
+            if isinstance(method, ReplaceManagedBotToken):
+                self.calls.append(method)
+                return f"{method.user_id}:" + "N" * 35
+            return await super().make_request(bot, method, timeout)
+
+    settings = Settings(mode="managed", manager_bot_token="m", db_path=":memory:")
+    st = Storage(":memory:")
+    hub = BotHub(settings, st, FakeGrok())
+    dp, mbot = build_manager(hub, "999:" + "m" * 35)
+    ms = FactorySession(bot_id=999, username="grok_bot_father_agent")
+    mbot.session = ms
+
+    # /start shows the "create bot" button
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "/start"))
+    btn = ms.sent(OWNER)[-1].reply_markup.keyboard[0][0]
+    assert btn.request_managed_bot.request_id == 1
+    assert btn.request_managed_bot.suggested_username.endswith("bot")
+
+    def managed_update(user_id, bot_id):
+        return Update.model_validate({"update_id": next(_ids), "managed_bot": {
+            "user": {"id": user_id, "is_bot": False, "first_name": "Owner"},
+            "bot": {"id": bot_id, "is_bot": True, "first_name": "G", "username": "owner_grok_bot"}}})
+
+    await dp.feed_update(mbot, managed_update(OWNER, 777000111))
+    rec = st.get_bot(777000111)
+    assert rec.owner_id == OWNER and rec.token == "777000111:" + "T" * 35 and rec.managed
+    assert started == [777000111]
+    assert "is live" in ms.sent(OWNER)[-1].text
+
+    # ownership transferred in Telegram -> new owner takes over
+    await dp.feed_update(mbot, managed_update(STRANGER, 777000111))
+    assert st.get_bot(777000111).owner_id == STRANGER
+
+    # token rotation from /mybots, only by the current owner
+    await dp.feed_update(mbot, cb_update(OWNER, "m:token:777000111"))
+    assert not any(isinstance(c, ReplaceManagedBotToken) for c in ms.calls)
+    await dp.feed_update(mbot, cb_update(STRANGER, "m:token:777000111"))
+    assert st.get_bot(777000111).token == "777000111:" + "N" * 35

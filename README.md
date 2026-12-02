@@ -58,7 +58,12 @@ MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to 
 XAI_API_KEY=xai-...
 ```
 
-Users open the factory bot, tap **🤖 Create my Grok bot**, and confirm. Telegram creates the bot (using the managed bots feature from Bot API 9.6), the factory fetches its token, makes that user the owner and starts it. No BotFather or token handling is needed. Pasting an existing BotFather token also works. `/mybots` lets users stop, start, rotate the token or remove a bot.
+Users pick one of two options in the factory bot:
+
+1. **🤖 Create my Grok bot (managed bot):** Telegram creates the bot (managed bots, Bot API 9.6), and the factory fetches its token itself. No BotFather and no token handling.
+2. **🔑 Use my own bot:** the user creates a bot in @BotFather and pastes its token. They can also self-host it with `MODE=self` instead.
+
+Either way the user becomes the owner and the bot starts. `/mybots` lets users stop, start or remove a bot, and rotate the token of a managed bot.
 
 **Step-by-step guide for users and the operator: [docs/SETUP.md](docs/SETUP.md).**
 

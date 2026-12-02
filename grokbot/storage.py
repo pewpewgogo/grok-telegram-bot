@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS bots (
     username      TEXT,
     owner_id      INTEGER,              -- NULL until claimed (self mode without OWNER_ID)
     claim_code    TEXT,
-    managed       INTEGER NOT NULL DEFAULT 0,
+    managed       INTEGER NOT NULL DEFAULT 0,   -- 1 = hosted by the factory bot
+    origin        TEXT NOT NULL DEFAULT 'own',  -- 'managed' (created via factory) | 'own' (user's BotFather bot)
     enabled       INTEGER NOT NULL DEFAULT 1,
     system_prompt TEXT,
     xai_api_key   TEXT,
@@ -69,6 +70,7 @@ class BotRecord:
     owner_id: int | None
     claim_code: str | None
     managed: bool
+    origin: str
     enabled: bool
     system_prompt: str | None
     xai_api_key: str | None
@@ -98,6 +100,9 @@ class Storage:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(bots)")}
+            if "origin" not in cols:  # migrate databases created before 'origin' existed
+                self._db.execute("ALTER TABLE bots ADD COLUMN origin TEXT NOT NULL DEFAULT 'own'")
             self._db.commit()
 
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
@@ -122,26 +127,28 @@ class Storage:
         return BotRecord(
             bot_id=row["bot_id"], token=row["token"], username=row["username"],
             owner_id=row["owner_id"], claim_code=row["claim_code"],
-            managed=bool(row["managed"]), enabled=bool(row["enabled"]),
+            managed=bool(row["managed"]), origin=row["origin"], enabled=bool(row["enabled"]),
             system_prompt=row["system_prompt"], xai_api_key=row["xai_api_key"],
             auto_draft=bool(row["auto_draft"]), group_mode=row["group_mode"],
         )
 
     def upsert_bot(self, bot_id: int, token: str, username: str | None,
-                   owner_id: int | None, managed: bool, claim_code: str | None = None) -> BotRecord:
+                   owner_id: int | None, managed: bool, claim_code: str | None = None,
+                   origin: str | None = None) -> BotRecord:
         existing = self.get_bot(bot_id)
         if existing:
             self._exec(
-                "UPDATE bots SET token=?, username=?, managed=?, enabled=1, "
+                "UPDATE bots SET token=?, username=?, managed=?, enabled=1, origin=COALESCE(?, origin), "
                 "owner_id=COALESCE(owner_id, ?), claim_code=CASE WHEN owner_id IS NULL THEN ? ELSE NULL END "
                 "WHERE bot_id=?",
-                (token, username, int(managed), owner_id, claim_code, bot_id),
+                (token, username, int(managed), origin, owner_id, claim_code, bot_id),
             )
         else:
             self._exec(
-                "INSERT INTO bots(bot_id, token, username, owner_id, claim_code, managed, created_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (bot_id, token, username, owner_id, None if owner_id else claim_code, int(managed), time.time()),
+                "INSERT INTO bots(bot_id, token, username, owner_id, claim_code, managed, origin, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (bot_id, token, username, owner_id, None if owner_id else claim_code, int(managed),
+                 origin or "own", time.time()),
             )
         return self.get_bot(bot_id)  # type: ignore[return-value]
 

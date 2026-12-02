@@ -1,12 +1,13 @@
 """Managed mode: a "factory" bot (e.g. @grok_bot_father_agent) that creates and hosts
 Grok bots for users.
 
-Two ways for a user to get a bot:
-  1. Telegram managed bots (Bot API 9.6+): the user presses "🤖 Create my Grok bot",
-     Telegram asks them to confirm a name/username, creates the bot, and sends this
-     factory a `managed_bot` update. The factory fetches the token itself with
-     getManagedBotToken — the user never touches BotFather or a token.
-  2. Fallback: the user creates a bot in @BotFather and pastes its token here.
+Two equal options for a user:
+  1. Managed bot (Bot API 9.6+): the user presses "🤖 Create my Grok bot", Telegram asks
+     them to confirm a name/username, creates the bot, and sends this factory a
+     `managed_bot` update. The factory fetches the token itself with getManagedBotToken;
+     the user never touches BotFather or a token.
+  2. Own bot: the user presses "🔑 Use my own bot", creates a bot in @BotFather (or uses
+     one they already have) and pastes its token here.
 
 Either way, the Telegram user who created/registered the bot becomes its owner, and the
 bot then runs inside this process, obeying only them.
@@ -32,20 +33,32 @@ log = logging.getLogger(__name__)
 
 TOKEN_RE = re.compile(r"\b(\d{6,12}:[A-Za-z0-9_-]{30,})\b")
 CREATE_BUTTON_TEXT = "🤖 Create my Grok bot"
+OWN_BUTTON_TEXT = "🔑 Use my own bot"
 
-WELCOME = """👋 I create and host <b>Grok-powered Telegram bots</b>.
+WELCOME = """👋 I create and host <b>Grok-powered Telegram bots</b>. Choose one option:
 
-Press <b>🤖 Create my Grok bot</b> below, pick a name and username, and confirm. Your bot is ready
-in seconds. You own it, and it obeys only you.
+<b>1. 🤖 Create my Grok bot</b> (easiest)
+I create the bot for you. Just confirm a name and username. No @BotFather, no token.
 
-What it does:
+<b>2. 🔑 Use my own bot</b>
+Create a bot in @BotFather yourself (or use one you already have) and send me its token.
+
+Either way you are the owner, and the bot obeys only you. It:
 • listens to its DMs, group mentions, replies and other events
 • drafts replies with Grok and shows them to you first
 • sends <b>nothing</b> until you press ✅ Send
 
-/newbot – create a bot
-/mybots – your bots (start / stop / new token / remove)
-<i>Already have a bot from @BotFather? Just paste its token here.</i>"""
+/newbot – option 1 · /ownbot – option 2 · /mybots – manage your bots"""
+
+OWN_BOT_HELP = """<b>🔑 Use my own bot</b>
+
+1. Open @BotFather and send /newbot (skip this if you already have a bot).
+2. Choose a name and a username ending in <code>bot</code>.
+3. Copy the token BotFather gives you (looks like <code>123456789:AAH…</code>).
+4. Paste it here. I delete your message right away, check the token and start your bot.
+
+Then open your bot and press <b>Start</b>.
+<i>Prefer to run it on your own server instead? See the repository's docs/SETUP.md.</i>"""
 
 
 def suggested_username(first_name: str | None, username: str | None, user_id: int) -> str:
@@ -55,14 +68,17 @@ def suggested_username(first_name: str | None, username: str | None, user_id: in
 
 def create_keyboard(user) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(
-            text=CREATE_BUTTON_TEXT,
-            request_managed_bot=KeyboardButtonRequestManagedBot(
-                request_id=1,
-                suggested_name=f"{user.first_name}'s Grok"[:64],
-                suggested_username=suggested_username(user.first_name, user.username, user.id),
+        keyboard=[[
+            KeyboardButton(
+                text=CREATE_BUTTON_TEXT,
+                request_managed_bot=KeyboardButtonRequestManagedBot(
+                    request_id=1,
+                    suggested_name=f"{user.first_name}'s Grok"[:64],
+                    suggested_username=suggested_username(user.first_name, user.username, user.id),
+                ),
             ),
-        )]],
+            KeyboardButton(text=OWN_BUTTON_TEXT),
+        ]],
         resize_keyboard=True,
     )
 
@@ -92,7 +108,7 @@ def build_manager_router(hub: BotHub) -> Router:
             # A different person registered this bot before; only accept if Telegram says
             # ownership changed (managed_bot update) – handled by caller passing force.
             return False, "already registered by another user"
-        rec = hub.storage.upsert_bot(bot_id, token, username, owner_id, managed=True)
+        rec = hub.storage.upsert_bot(bot_id, token, username, owner_id, managed=True, origin="own")
         if rec.owner_id != owner_id:
             hub.storage.set_owner(bot_id, owner_id)
             rec = hub.storage.get_bot(bot_id)
@@ -114,6 +130,14 @@ def build_manager_router(hub: BotHub) -> Router:
             return
         await m.answer(WELCOME, reply_markup=create_keyboard(m.from_user))
 
+    @r.message(dm, Command("ownbot"))
+    @r.message(dm, F.text == OWN_BUTTON_TEXT)
+    async def own_bot(m: Message):
+        if not permitted(m.from_user.id):
+            await m.answer("⛔️ This service is private.")
+            return
+        await m.answer(OWN_BOT_HELP)
+
     # ------------------------------------------ managed bot created / changed
     @r.managed_bot()
     async def on_managed_bot(u: ManagedBotUpdated, bot: Bot):
@@ -131,7 +155,8 @@ def build_manager_router(hub: BotHub) -> Router:
         existing = hub.storage.get_bot(new_bot.id)
         # Telegram is the source of truth for managed bots: this update also fires when the
         # token or the owner changed, so always (re)assign the owner it reports.
-        rec = hub.storage.upsert_bot(new_bot.id, token, new_bot.username, owner.id, managed=True)
+        rec = hub.storage.upsert_bot(new_bot.id, token, new_bot.username, owner.id, managed=True,
+                                     origin="managed")
         if rec.owner_id != owner.id:
             hub.storage.set_owner(new_bot.id, owner.id)
             rec = hub.storage.get_bot(new_bot.id)
@@ -187,13 +212,14 @@ def build_manager_router(hub: BotHub) -> Router:
         rows, lines = [], []
         for b in bots:
             running = b.bot_id in hub.workers
-            lines.append(f"{'🟢' if running else '⚪️'} @{html.escape(b.username or str(b.bot_id))}")
-            rows.append([
-                InlineKeyboardButton(text=f"{'⏸ Stop' if running else '▶️ Start'} @{b.username}",
-                                     callback_data=f"m:{'stop' if running else 'start'}:{b.bot_id}"),
-                InlineKeyboardButton(text="🔑 New token", callback_data=f"m:token:{b.bot_id}"),
-                InlineKeyboardButton(text="🗑 Remove", callback_data=f"m:del:{b.bot_id}"),
-            ])
+            kind = "created here" if b.origin == "managed" else "your own bot"
+            lines.append(f"{'🟢' if running else '⚪️'} @{html.escape(b.username or str(b.bot_id))} · {kind}")
+            row = [InlineKeyboardButton(text=f"{'⏸ Stop' if running else '▶️ Start'} @{b.username}",
+                                        callback_data=f"m:{'stop' if running else 'start'}:{b.bot_id}")]
+            if b.origin == "managed":
+                row.append(InlineKeyboardButton(text="🔑 New token", callback_data=f"m:token:{b.bot_id}"))
+            row.append(InlineKeyboardButton(text="🗑 Remove", callback_data=f"m:del:{b.bot_id}"))
+            rows.append(row)
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
     @r.message(dm, Command("mybots"))
@@ -222,7 +248,7 @@ def build_manager_router(hub: BotHub) -> Router:
                 await cq.answer(f"Can't rotate: {e}. For BotFather bots use /revoke there and paste the "
                                 f"new token here.", show_alert=True)
                 return
-            hub.storage.upsert_bot(rec.bot_id, token, rec.username, rec.owner_id, managed=True)
+            hub.storage.upsert_bot(rec.bot_id, token, rec.username, rec.owner_id, managed=True, origin="managed")
             await hub.start_worker(hub.storage.get_bot(rec.bot_id))
         elif action == "del":
             await hub.stop_worker(rec.bot_id)
@@ -234,7 +260,8 @@ def build_manager_router(hub: BotHub) -> Router:
 
     @r.message(dm)
     async def fallback(m: Message):
-        await m.answer("Press <b>🤖 Create my Grok bot</b> (or send /newbot), or /mybots to manage yours.",
+        await m.answer(f"Choose <b>{CREATE_BUTTON_TEXT}</b> or <b>{OWN_BUTTON_TEXT}</b> below, "
+                       f"or /mybots to manage your bots.",
                        reply_markup=create_keyboard(m.from_user))
 
     return r

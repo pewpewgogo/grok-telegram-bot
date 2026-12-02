@@ -1,0 +1,60 @@
+{
+  "name": "telegram-bot",
+  "displayName": "Telegram Bot",
+  "version": "0.1.0",
+  "description": "Read what a Telegram bot receives through the Bot API, and send or edit messages once you turn sending on. Uses a BotFather bot token, not a user account.",
+  "author": {
+    "name": "Volodya Plotvinov / DevLaunch",
+    "url": "https://devlaunch.uk"
+  },
+  "homepage": "https://github.com/pewpewgogo/grok-telegram-bot",
+  "repository": "https://github.com/pewpewgogo/grok-telegram-bot",
+  "license": "MIT",
+  "keywords": ["telegram", "bot-api", "botfather", "messaging", "mcp"],
+  "category": "integrations",
+  "logo": "assets/logo.svg",
+  "skills": "./skills/",
+  "rules": "./rules/",
+  "mcpServers": "./mcp.json",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "TELEGRAM_BOT_TOKEN": {
+        "type": "string",
+        "title": "Bot token",
+        "description": "Token from @BotFather (/newbot). This is a bot token, not a user-account session. Treat it as a secret. Never share it or commit it."
+      },
+      "TELEGRAM_OWNER_ID": {
+        "type": "string",
+        "title": "Owner user id",
+        "description": "Your numeric Telegram user id, from @userinfobot. Leave empty and the first person to open the one-time claim link from get_me becomes the owner. The bot stores events from everyone and never runs commands from anyone else."
+      },
+      "TELEGRAM_ENABLE_WRITES": {
+        "type": "string",
+        "title": "Allow sending",
+        "description": "Set to 1 to register send_message and edit_message. Off by default. Sends stay inside the allowlist and the hourly limit.",
+        "enum": ["0", "1"],
+        "default": "0"
+      },
+      "TELEGRAM_SEND_ALLOWLIST": {
+        "type": "string",
+        "title": "Send allowlist",
+        "description": "The only chats that may receive a message, separated by commas: @usernames or numeric chat ids. Use * for any chat. Empty means nothing can be sent. Required in practice when sending is allowed."
+      },
+      "TELEGRAM_MAX_SENDS_PER_HOUR": {
+        "type": "string",
+        "title": "Sends per hour",
+        "description": "The most send_message and edit_message calls allowed in any one hour. Defaults to 20.",
+        "default": "20"
+      },
+      "TELEGRAM_REQUIRE_HUMAN_CONFIRM": {
+        "type": "string",
+        "title": "Require a confirmation prompt",
+        "description": "On by default: sending is refused when this app cannot show you the server's own confirmation prompt. Set to 0 only if you accept the agent's draft step as the only check.",
+        "enum": ["0", "1"],
+        "default": "1"
+      }
+    },
+    "required": ["TELEGRAM_BOT_TOKEN"]
+  }
+}

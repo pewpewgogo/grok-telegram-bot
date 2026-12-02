@@ -1,0 +1,15 @@
+{
+  "name": "telegram-bot",
+  "version": "0.1.0",
+  "description": "Read what a Telegram bot receives through the Bot API, and send or edit messages once you turn sending on. Uses a BotFather bot token, not a user account.",
+  "author": {
+    "name": "Volodya Plotvinov / DevLaunch",
+    "url": "https://devlaunch.uk"
+  },
+  "homepage": "https://github.com/pewpewgogo/grok-telegram-bot",
+  "repository": "https://github.com/pewpewgogo/grok-telegram-bot",
+  "license": "MIT",
+  "keywords": ["telegram", "bot-api", "botfather", "messaging", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

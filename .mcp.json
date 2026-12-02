@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "telegram-bot": {
+      "command": "python3",
+      "args": ["bin/start.py"],
+      "env": {
+        "TELEGRAM_BOT_TOKEN": "${TELEGRAM_BOT_TOKEN}",
+        "TELEGRAM_OWNER_ID": "${TELEGRAM_OWNER_ID}",
+        "TELEGRAM_ENABLE_WRITES": "${TELEGRAM_ENABLE_WRITES}",
+        "TELEGRAM_SEND_ALLOWLIST": "${TELEGRAM_SEND_ALLOWLIST}",
+        "TELEGRAM_MAX_SENDS_PER_HOUR": "${TELEGRAM_MAX_SENDS_PER_HOUR}",
+        "TELEGRAM_REQUIRE_HUMAN_CONFIRM": "${TELEGRAM_REQUIRE_HUMAN_CONFIRM}"
+      }
+    }
+  }
+}

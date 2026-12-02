@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 from dataclasses import dataclass
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -88,6 +89,7 @@ class WorkerContext:
     storage: Storage
     grok: GrokClient
     bot_id: int
+    events: Any = None  # agent.WebhookNotifier, set when WEBHOOK_URL is configured
 
     @property
     def record(self) -> BotRecord:
@@ -144,7 +146,8 @@ def card_keyboard(p: Pending) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-STATUS_LINE = {"sent": "✅ <b>Sent.</b>", "discarded": "❌ <b>Discarded.</b>", "failed": "⚠️ <b>Sending failed.</b>"}
+STATUS_LINE = {"sending": "⏳ <b>Sending…</b>", "sent": "✅ <b>Sent.</b>", "discarded": "❌ <b>Discarded.</b>",
+               "failed": "⚠️ <b>Sending failed.</b>"}
 
 
 def card_text(header: str, p: Pending, note: str | None = None) -> str:
@@ -249,6 +252,49 @@ async def refresh_card(bot: Bot, ctx: WorkerContext, headers: dict, p: Pending, 
         ctx.storage.update_pending(p.id, owner_card_message_id=msg.message_id)
 
 
+async def send_pending(bot: Bot, ctx: WorkerContext, headers: dict, p: Pending, by: str = "owner") -> str | None:
+    """Send an approved draft. Returns None on success, or the reason it was not sent."""
+    if not p.text:
+        await refresh_card(bot, ctx, headers, p, "⚠️ Nothing to send yet.")
+        return "draft has no text"
+    if not ctx.storage.claim_pending(p.id):
+        cur = ctx.storage.get_pending(p.id)
+        return f"draft is already {cur.status if cur else 'gone'}"
+    try:
+        kwargs = {}
+        if p.reply_to_message_id:
+            kwargs["reply_parameters"] = ReplyParameters(message_id=p.reply_to_message_id,
+                                                         allow_sending_without_reply=True)
+        if p.business_connection_id:
+            kwargs["business_connection_id"] = p.business_connection_id
+        # parse_mode=None: the approved text is sent exactly as written
+        await bot.send_message(p.chat_id, p.text, parse_mode=None, **kwargs)
+    except Exception as e:
+        log.exception("send failed")
+        ctx.storage.update_pending(p.id, status="pending")
+        await refresh_card(bot, ctx, headers, ctx.storage.get_pending(p.id), f"⚠️ Sending failed: {_esc(str(e))}")
+        return f"sending failed: {e}"
+    ctx.storage.update_pending(p.id, status="sent")
+    ctx.storage.add_history(ctx.bot_id, p.chat_id, "assistant", p.text)
+    if ctx.storage.get_editing(ctx.bot_id) == p.id:
+        ctx.storage.set_editing(ctx.bot_id, None)
+    note = "🤖 Confirmed by your agent (AGENT_ALLOW_SEND is on)." if by == "agent" else None
+    await refresh_card(bot, ctx, headers, ctx.storage.get_pending(p.id), note)
+    if by == "agent":
+        await notify_owner(bot, ctx, f"🤖 Your agent sent draft #{p.id} to <code>{p.chat_id}</code>.")
+    return None
+
+
+def _reply_needed_event(ctx: WorkerContext, m: Message, p: Pending) -> None:
+    """Hand an incoming message that needs a reply to the webhook (if configured)."""
+    if ctx.events is None or (m.from_user and (m.from_user.is_bot or ctx.is_owner(m.from_user))):
+        return
+    rec = ctx.record
+    if not ctx.settings.agent_can_see(rec.owner_id, rec.managed):
+        return
+    ctx.events.reply_needed(rec, m, p)
+
+
 # ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
@@ -325,7 +371,7 @@ def build_router(ctx: WorkerContext) -> Router:
 
         if action == "send":
             await cq.answer("Sending…")
-            await send_pending(bot, p, headers)
+            await send_pending(bot, ctx, headers, p)
         elif action == "drop":
             ctx.storage.update_pending(p.id, status="discarded")
             if ctx.storage.get_editing(ctx.bot_id) == p.id:
@@ -346,28 +392,6 @@ def build_router(ctx: WorkerContext) -> Router:
                                          f"(it will be shown again for confirmation). /cancel to stop.")
         else:
             await cq.answer("Unknown action")
-
-    async def send_pending(bot: Bot, p: Pending, headers: dict) -> None:
-        if not p.text:
-            await refresh_card(bot, ctx, headers, p, "⚠️ Nothing to send yet.")
-            return
-        try:
-            kwargs = {}
-            if p.reply_to_message_id:
-                kwargs["reply_parameters"] = ReplyParameters(message_id=p.reply_to_message_id,
-                                                             allow_sending_without_reply=True)
-            if p.business_connection_id:
-                kwargs["business_connection_id"] = p.business_connection_id
-            # parse_mode=None: the approved text is sent exactly as written
-            await bot.send_message(p.chat_id, p.text, parse_mode=None, **kwargs)
-            ctx.storage.update_pending(p.id, status="sent")
-            ctx.storage.add_history(ctx.bot_id, p.chat_id, "assistant", p.text)
-            if ctx.storage.get_editing(ctx.bot_id) == p.id:
-                ctx.storage.set_editing(ctx.bot_id, None)
-            await refresh_card(bot, ctx, headers, ctx.storage.get_pending(p.id))
-        except Exception as e:
-            log.exception("send failed")
-            await refresh_card(bot, ctx, headers, p, f"⚠️ Sending failed: {_esc(str(e))}")
 
     # ---------------- owner commands (private chat only) -------------------
     owner_cmd = [owner_dm, F.func(is_owner_msg)]
@@ -553,7 +577,8 @@ def build_router(ctx: WorkerContext) -> Router:
             f"📣 <b>Mention</b> in {_chat_label(m.chat)}"
         header = (f"{where}\nFrom: {_who(m.from_user)}\n"
                   f"<blockquote>{_esc(_cut(text, MAX_QUOTE))}</blockquote>")
-        await create_and_show_pending(bot, ctx, headers, header, chat_id=m.chat.id, reply_to=m.message_id)
+        p = await create_and_show_pending(bot, ctx, headers, header, chat_id=m.chat.id, reply_to=m.message_id)
+        _reply_needed_event(ctx, m, p)
 
     @r.edited_message()
     async def edited(m: Message, bot: Bot):
@@ -624,7 +649,8 @@ def build_router(ctx: WorkerContext) -> Router:
             return  # owner wrote it themselves
         header = (f"💼 <b>Business chat</b> message\nFrom: {_who(m.from_user)}\n"
                   f"<blockquote>{_esc(_cut(_msg_text(m), MAX_QUOTE))}</blockquote>")
-        await create_and_show_pending(bot, ctx, headers, header, chat_id=m.chat.id, reply_to=m.message_id,
-                                      business_connection_id=m.business_connection_id)
+        p = await create_and_show_pending(bot, ctx, headers, header, chat_id=m.chat.id, reply_to=m.message_id,
+                                          business_connection_id=m.business_connection_id)
+        _reply_needed_event(ctx, m, p)
 
     return r

@@ -6,6 +6,7 @@ import logging
 import secrets
 import signal
 
+from .agent import AgentServer, AgentTools, WebhookNotifier
 from .config import Settings
 from .grok import GrokClient
 from .hub import BotHub
@@ -19,6 +20,9 @@ async def run(settings: Settings) -> None:
     storage = Storage(settings.db_path)
     grok = GrokClient(settings.xai_api_key, settings.grok_model, settings.grok_base_url)
     hub = BotHub(settings, storage, grok)
+    if settings.webhook_url:
+        hub.events = WebhookNotifier(settings)
+        log.info("posting messages that need a reply to the webhook (max %s/hour)", settings.webhook_max_per_hour)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -59,12 +63,21 @@ async def run(settings: Settings) -> None:
         log.info("manager bot @%s is running. Users create bots at https://t.me/%s", me.username, me.username)
         manager_task = asyncio.create_task(dp.start_polling(mbot, handle_signals=False))
 
+    agent_server = None
+    if settings.agent_api_port:
+        agent_server = AgentServer(settings, AgentTools(settings, storage, hub))
+        await agent_server.start()
+
     await stop.wait()
     log.info("shutting down…")
     if manager_task:
         await dp.stop_polling()
         await manager_task
+    if agent_server:
+        await agent_server.stop()
     await hub.stop_all()
+    if hub.events:
+        await hub.events.close()
 
 
 def main() -> None:

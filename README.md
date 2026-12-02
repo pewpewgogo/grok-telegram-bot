@@ -85,6 +85,36 @@ Either way the user becomes the owner and the bot starts. `/mybots` lets users s
 
 Any other text you send the bot privately is a chat with Grok that only you see.
 
+## Connecting an agent (optional)
+
+Two optional pieces let an external agent, such as a routine that wakes on a webhook, work with the bot. Both are off until you set them, and both cover only your own bot: the self-hosted one, or the bots of the users listed in `AGENT_OWNERS`. Bots other people registered through the factory are never exposed.
+
+**1. Webhook for messages that need a reply** (`WEBHOOK_URL`). For each DM, group mention or reply, or Telegram Business message, the bot still sends you the usual card, and also POSTs:
+
+```json
+{"event": "reply_needed", "bot": {"id": 1000, "username": "my_grok_bot"},
+ "chat": {"id": 222, "type": "private", "title": "Ann"},
+ "sender": {"id": 222, "name": "Ann", "username": "ann"},
+ "message_id": 57, "text": "are you free tomorrow?",
+ "draft_id": 12, "draft_text": "Yes, after 3pm works.", "date": "2026-12-02T10:30:00+00:00"}
+```
+
+No tokens or keys are in it. Edits, reactions, member changes, channel posts, commands and your own messages are not posted. At most `WEBHOOK_MAX_PER_HOUR` events go out per hour (default 180, under a 200 runs/hour routine cap); past that they're skipped and logged, and you still get the card. `WEBHOOK_HEADERS` adds headers such as `Authorization`, and `WEBHOOK_FORMAT=text` wraps the payload as `{"text": "<payload as a JSON string>"}` for receivers that expect a text field.
+
+**2. Tools** (`AGENT_API_PORT` + `AGENT_API_TOKEN`). The bot serves them as an MCP server at `POST /mcp` and as plain JSON at `POST /api/tools/<name>`, both behind `Authorization: Bearer <AGENT_API_TOKEN>`:
+
+| Tool | What it does |
+|---|---|
+| `list_chats` | Chats the bot knows, with ids |
+| `read_messages` | Last messages of a chat (up to 50) |
+| `list_drafts` | Drafts waiting for confirmation (or sent/discarded/all) |
+| `update_draft` | Replace a draft's text. Nothing is sent: your card shows the new text |
+| `confirm_send` | Send a draft by id. **Only when `AGENT_ALLOW_SEND=true`** |
+
+> ⚠️ `AGENT_ALLOW_SEND=true` lets the agent send a reply without you pressing ✅ Send in Telegram. That is an exception to the bot's confirm-before-send rule, so it's off by default. When the agent sends, the card is marked "Confirmed by your agent" and you get a message. A draft can never be sent twice, even if you and the agent confirm at the same moment.
+
+The server listens on `127.0.0.1` by default. For a cloud agent, put it behind HTTPS (a reverse proxy such as Caddy, or a tunnel) and set `AGENT_API_HOST=0.0.0.0` only if that proxy runs elsewhere.
+
 ## Telegram notes
 
 - **Groups:** by default Telegram shows bots only commands, mentions and replies. To see every message, turn off privacy mode in BotFather (`/setprivacy` → Disable) or make the bot an admin, then use `/groupmode all`.
@@ -99,4 +129,4 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests run real aiogram dispatching against a fake Telegram API and a fake Grok. They cover the owner lock, the confirm-before-send flow, group mentions, business chats, the ownership claim and managed registration.
+The tests run real aiogram dispatching against a fake Telegram API and a fake Grok. They cover the owner lock, the confirm-before-send flow, group mentions, business chats, the ownership claim, managed registration, the webhook and the agent tools.

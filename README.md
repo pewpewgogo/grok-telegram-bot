@@ -142,14 +142,14 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 
 | Mode | Who runs the server | Owner is |
 | --- | --- | --- |
-| `self` | You run your own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
-| `managed` | You run a factory bot; people send it their BotFather token and their bot runs on your server | The Telegram user who registered the token |
+| `self` | The user runs their own bot | `OWNER_ID`, or whoever opens the one-time claim link printed in the logs |
+| `managed` | You run a factory bot such as [@grok_bot_father_agent](https://t.me/grok_bot_father_agent); users create their bot with one button and it runs on your server | The Telegram user who registered the token |
 
 Both modes can run in one process (set `MODE=managed` and also `BOT_TOKEN`).
 
 ### Setup
 
-You need a bot token from @BotFather, an xAI API key from [console.x.ai](https://console.x.ai), and optionally your Telegram user id from @userinfobot.
+You need a bot token from [@BotFather](https://t.me/BotFather) (`/newbot`). In managed mode, the factory bot needs its own token as well. You also need an xAI API key from [console.x.ai](https://console.x.ai). Owners can use their own key with `/setkey`. Your Telegram user id, from [@userinfobot](https://t.me/userinfobot), is optional in self mode.
 
 ```bash
 cp .env.example .env
@@ -181,12 +181,19 @@ Open the bot and press Start. If `OWNER_ID` is empty, the logs print `https://t.
 
 ```env
 MODE=managed
-MANAGER_BOT_TOKEN=987654321:BB...
-MANAGER_ALLOWED_USERS=
+MANAGER_BOT_TOKEN=987654321:BB...   # e.g. @grok_bot_father_agent, with Bot Management enabled in @BotFather
+MANAGER_ALLOWED_USERS=          # optional: comma-separated user ids allowed to create bots
 XAI_API_KEY=xai-...
 ```
 
-A person opens the factory bot, sends `/newbot`, and pastes their BotFather token. The factory deletes that message, checks the token, makes that person the owner, and starts the bot. `/mybots` stops, starts, or removes their bots. A token already registered by someone else is refused.
+Users pick one of two options in the factory bot:
+
+1. **Create my Grok bot (managed bot):** Telegram creates the bot (managed bots, Bot API 9.6), and the factory fetches its token itself. No BotFather and no token handling.
+2. **Use my own bot:** the user creates a bot in @BotFather and pastes its token. They can also self-host it with `MODE=self` instead.
+
+Either way the user becomes the owner and the bot starts. A token already registered by someone else is refused. `/mybots` lets users stop, start, or remove a bot, and rotate the token of a managed bot.
+
+**Step-by-step guide for users and the operator: [docs/SETUP.md](docs/SETUP.md).**
 
 ### Owner commands
 
@@ -200,7 +207,7 @@ These work in a private chat with the standalone bot. The plugin does not implem
 | `/say <chat_id> <text>` | Prepares a message; you confirm before it is sent |
 | `/draft <chat_id> <instruction>` | Grok writes a message for that chat; you confirm |
 | `/prompt <text>` / `/prompt reset` | Grok's system prompt for this bot |
-| `/autodraft on\|off` | Draft automatically, or show draft and write buttons |
+| `/autodraft on\|off` | Draft automatically, or show "Draft with Grok / Write reply" buttons |
 | `/groupmode mentions\|all` | In groups, react to mentions and replies only, or to every message |
 | `/setkey <key>` / `/setkey clear` | Use your own xAI key (the message is deleted) |
 | `/clear` | Forget conversation history |
@@ -208,9 +215,16 @@ These work in a private chat with the standalone bot. The plugin does not implem
 
 Any other text you send the bot privately is a chat with Grok that only you see.
 
+### Standalone Telegram notes
+
+- **Groups:** by default Telegram shows bots only commands, mentions, and replies. To see every message, turn off privacy mode in BotFather (`/setprivacy` → Disable) or make the bot an admin, then use `/groupmode all`.
+- **Member changes and reactions** arrive only when the bot is an admin of the group.
+- **Telegram Business:** connect the bot in Telegram → Settings → Telegram Business → Chatbots. The bot then drafts replies to your personal chats and sends them as you, again only after you press Send. Connections from anyone but the owner are ignored.
+- The bot can message you only after you have pressed Start in it.
+
 ## Development
 
-The standalone app and the plugin do not share one environment. `aiogram` 3.13 needs an older `pydantic` than the `mcp` package.
+The standalone tests and the plugin tests can share one environment. `aiogram` 3.34 and `mcp` both accept the current `pydantic`. CI still runs them as two jobs.
 
 ```bash
 pip install -r requirements-dev.txt

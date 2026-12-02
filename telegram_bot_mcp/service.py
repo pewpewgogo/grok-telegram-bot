@@ -50,6 +50,22 @@ NO_PROMPT = (
     "(TELEGRAM_REQUIRE_HUMAN_CONFIRM), and this app cannot show one. Nothing was sent."
 )
 CLAIM_TEXT = "You are now the owner of this bot. It will not run commands from anyone else."
+WRONG_DATABASE = (
+    "This database belongs to a different bot. "
+    "Point TELEGRAM_DB_PATH at a new file before using another bot token."
+)
+
+
+class WrongDatabase(Exception):
+    """The SQLite file was already bound to another bot id."""
+WRONG_DATABASE = (
+    "This database belongs to a different bot. "
+    "Point TELEGRAM_DB_PATH at a new file before using another bot token."
+)
+
+
+class WrongDatabase(Exception):
+    """The SQLite file was already bound to another bot id."""
 
 
 class TelegramApi(Protocol):
@@ -167,6 +183,9 @@ class Service:
                 raise BotApiError("Telegram getMe did not return a bot id")
             username = me.get("username") if isinstance(me.get("username"), str) else None
             name = me.get("first_name") if isinstance(me.get("first_name"), str) else ""
+            recorded = self.store.get_meta("bot_id")
+            if recorded is not None and recorded != str(bot_id):
+                raise WrongDatabase(WRONG_DATABASE)
             existing = self.store.get_bot(bot_id)
             claim_code = None
             if self.config.owner_id is None:
@@ -179,6 +198,7 @@ class Service:
             )
             if self.config.owner_id is not None:
                 self.store.set_owner(bot_id, self.config.owner_id)
+            self.store.set_meta("bot_id", str(bot_id))
             self.bot_id = bot_id
             self.username = username
             self.bot_name = name
@@ -194,10 +214,18 @@ class Service:
             try:
                 await self.ensure_ready()
                 break
+            except WrongDatabase as exc:
+                log.error("%s", redact(str(exc), [self.config.token]))
+                self._stop.set()
+                return
             except BotApiError as exc:
                 log.warning("getMe failed: %s", redact(str(exc), [self.config.token]))
                 await self._sleep(2)
-        raw_offset = self.store.get_meta("update_offset")
+        if not self.ready:
+            return
+        raw_offset = self.store.get_meta(self._offset_key())
+        if not (raw_offset and raw_offset.isdigit()):
+            raw_offset = self.store.get_meta("update_offset")
         offset = int(raw_offset) if raw_offset and raw_offset.isdigit() else 0
         while not self._stop.is_set():
             try:
@@ -216,7 +244,7 @@ class Service:
                 update_id = update.get("update_id")
                 if isinstance(update_id, int):
                     offset = update_id + 1
-                    self.store.set_meta("update_offset", str(offset))
+                    self.store.set_meta(self._offset_key(), str(offset))
 
     async def ingest(self, update: dict[str, Any]) -> None:
         if not self.ready:
@@ -244,7 +272,9 @@ class Service:
             log.info("bot %s claimed by owner %s", self.bot_id, item.user_id)
         from_owner = item.user_id is not None and item.user_id == owner_id
         ignored = item.is_command and not from_owner
-        self.store.add_update(item, from_owner=from_owner, ignored_command=ignored, ts=self._now())
+        self.store.add_update(
+            self.bot_id, item, from_owner=from_owner, ignored_command=ignored, ts=self._now(),
+        )
         if item.chat_id is not None:
             self.store.remember_chat(
                 self.bot_id, item.chat_id, item.chat_title, item.chat_type, item.chat_username, item.chat_active,
@@ -256,11 +286,22 @@ class Service:
             except BotApiError as exc:
                 log.warning("owner claim notice failed: %s", redact(str(exc), [self.config.token]))
 
-    async def get_me(self) -> ToolResult:
+    def _offset_key(self) -> str:
+        return f"update_offset:{self.bot_id}"
+
+    async def _opened(self) -> ToolFailure | None:
         try:
             await self.ensure_ready()
+        except WrongDatabase as exc:
+            return _failure("FORBIDDEN", str(exc))
         except BotApiError as exc:
             return self._api_failure("AUTH", exc)
+        return None
+
+    async def get_me(self) -> ToolResult:
+        failure = await self._opened()
+        if failure:
+            return failure
         record = self.store.get_bot(self.bot_id)
         body: dict[str, Any] = {
             "ok": True,
@@ -278,10 +319,9 @@ class Service:
         bounded = _page_limit(limit)
         if isinstance(bounded, ToolFailure):
             return bounded
-        try:
-            await self.ensure_ready()
-        except BotApiError as exc:
-            return self._api_failure("AUTH", exc)
+        failure = await self._opened()
+        if failure:
+            return failure
         parsed_cursor = _chat_cursor(cursor)
         if isinstance(parsed_cursor, ToolFailure):
             return parsed_cursor
@@ -299,16 +339,15 @@ class Service:
         parsed = _parse_cursor(cursor)
         if isinstance(parsed, ToolFailure):
             return parsed
-        try:
-            await self.ensure_ready()
-        except BotApiError as exc:
-            return self._api_failure("AUTH", exc)
+        failure = await self._opened()
+        if failure:
+            return failure
         chat_id = None
         if chat:
             chat_id = self.store.find_chat_id(self.bot_id, chat.strip())
             if chat_id is None:
                 return _failure("NOT_FOUND", "No stored chat matches that id or @username.")
-        updates, next_cursor = self.store.list_updates(parsed or 0, bounded, chat_id)
+        updates, next_cursor = self.store.list_updates(self.bot_id, parsed or 0, bounded, chat_id)
         body: dict[str, Any] = {"ok": True, "updates": updates}
         if next_cursor is not None:
             body["next_cursor"] = str(next_cursor)
@@ -321,14 +360,13 @@ class Service:
         parsed = _parse_cursor(cursor)
         if isinstance(parsed, ToolFailure):
             return parsed
-        try:
-            await self.ensure_ready()
-        except BotApiError as exc:
-            return self._api_failure("AUTH", exc)
+        failure = await self._opened()
+        if failure:
+            return failure
         chat_id = self.store.find_chat_id(self.bot_id, chat.strip())
         if chat_id is None:
             return _failure("NOT_FOUND", "No stored chat matches that id or @username.")
-        messages, next_cursor = self.store.read_messages(chat_id, parsed, bounded)
+        messages, next_cursor = self.store.read_messages(self.bot_id, chat_id, parsed, bounded)
         body: dict[str, Any] = {"ok": True, "chat_id": chat_id, "messages": messages}
         if next_cursor is not None:
             body["next_cursor"] = str(next_cursor)
@@ -338,8 +376,10 @@ class Service:
         target = chat.strip()
         if not target:
             return _failure("INVALID_INPUT", "chat is empty.")
+        failure = await self._opened()
+        if failure:
+            return failure
         try:
-            await self.ensure_ready()
             remote = await self.api.get_chat(target)
         except BotApiError:
             remote = None
@@ -474,8 +514,10 @@ class Service:
             return problem
         if kind == "edit" and message_id is None:
             return _failure("INVALID_INPUT", "message_id is required.")
+        failure = await self._opened()
+        if failure:
+            return failure
         try:
-            await self.ensure_ready()
             remote = await self.api.get_chat(chat.strip())
         except BotApiError as exc:
             return self._api_failure("NOT_FOUND", exc)

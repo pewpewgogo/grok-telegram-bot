@@ -179,7 +179,7 @@ def _emojis(reactions: Any) -> list[str]:
     return out
 
 
-def _from_reaction(update_id: int, kind: str, body: Any) -> NormalizedUpdate:
+def _from_reaction(update_id: int, body: Any) -> NormalizedUpdate:
     if not isinstance(body, dict):
         body = {}
     chat_id, title, chat_type, username = _chat_bits(body.get("chat"))
@@ -189,7 +189,7 @@ def _from_reaction(update_id: int, kind: str, body: Any) -> NormalizedUpdate:
     text = " ".join(emojis) if emojis else "(removed)"
     return NormalizedUpdate(
         update_id=update_id,
-        kind=kind,
+        kind="message_reaction",
         chat_id=chat_id,
         message_id=message_id,
         user_id=actor["id"] if actor else None,
@@ -202,12 +202,65 @@ def _from_reaction(update_id: int, kind: str, body: Any) -> NormalizedUpdate:
         chat_username=username,
         chat_active=None,
         payload={
-            "kind": kind,
+            "kind": "message_reaction",
             "chat": {"id": chat_id, "type": chat_type, "title": title, "username": username},
             "from": actor,
             "message_id": message_id,
             "new_reaction": emojis,
             "old_reaction": _emojis(body.get("old_reaction")),
+        },
+    )
+
+
+def _count_label(reaction: Any) -> tuple[str | None, str | None]:
+    if not isinstance(reaction, dict):
+        return None, None
+    kind = reaction.get("type") if isinstance(reaction.get("type"), str) else None
+    if kind == "emoji" and isinstance(reaction.get("emoji"), str):
+        return kind, reaction["emoji"]
+    if kind == "custom_emoji" and isinstance(reaction.get("custom_emoji_id"), str):
+        return kind, reaction["custom_emoji_id"]
+    if kind:
+        return kind, kind
+    return None, None
+
+
+def _from_reaction_count(update_id: int, body: Any) -> NormalizedUpdate:
+    """message_reaction_count carries totals, not one user's old and new reaction."""
+    if not isinstance(body, dict):
+        body = {}
+    chat_id, title, chat_type, username = _chat_bits(body.get("chat"))
+    message_id = body.get("message_id") if isinstance(body.get("message_id"), int) else None
+    counts: list[dict[str, Any]] = []
+    raw = body.get("reactions")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict) or not isinstance(item.get("total_count"), int):
+                continue
+            kind, label = _count_label(item.get("type"))
+            if label is None:
+                continue
+            counts.append({"type": kind, "emoji": label, "total_count": item["total_count"]})
+    text = " ".join(f"{item['emoji']} {item['total_count']}" for item in counts) if counts else "(none)"
+    return NormalizedUpdate(
+        update_id=update_id,
+        kind="message_reaction_count",
+        chat_id=chat_id,
+        message_id=message_id,
+        user_id=None,
+        text=text,
+        is_command=False,
+        command=None,
+        command_args=None,
+        chat_title=title,
+        chat_type=chat_type,
+        chat_username=username,
+        chat_active=None,
+        payload={
+            "kind": "message_reaction_count",
+            "chat": {"id": chat_id, "type": chat_type, "title": title, "username": username},
+            "message_id": message_id,
+            "reactions": counts,
         },
     )
 
@@ -304,8 +357,8 @@ _HANDLERS: dict[str, _Handler] = {
     "edited_business_message": lambda update_id, body: _from_message(update_id, "edited_business_message", body),
     "my_chat_member": lambda update_id, body: _from_member(update_id, "my_chat_member", body),
     "chat_member": lambda update_id, body: _from_member(update_id, "chat_member", body),
-    "message_reaction": lambda update_id, body: _from_reaction(update_id, "message_reaction", body),
-    "message_reaction_count": lambda update_id, body: _from_reaction(update_id, "message_reaction_count", body),
+    "message_reaction": lambda update_id, body: _from_reaction(update_id, body),
+    "message_reaction_count": lambda update_id, body: _from_reaction_count(update_id, body),
     "business_connection": lambda update_id, body: _from_business_connection(update_id, body),
     "deleted_business_messages": lambda update_id, body: _from_deleted(update_id, body),
 }

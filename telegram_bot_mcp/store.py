@@ -11,7 +11,8 @@ from .normalize import MESSAGE_KINDS, NormalizedUpdate
 _UPDATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS tg_updates (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    update_id        INTEGER NOT NULL UNIQUE,
+    bot_id           INTEGER NOT NULL,
+    update_id        INTEGER NOT NULL,
     kind             TEXT NOT NULL,
     chat_id          INTEGER,
     message_id       INTEGER,
@@ -21,9 +22,9 @@ CREATE TABLE IF NOT EXISTS tg_updates (
     ignored_command  INTEGER NOT NULL DEFAULT 0,
     text             TEXT,
     payload          TEXT NOT NULL,
-    ts               REAL NOT NULL
+    ts               REAL NOT NULL,
+    UNIQUE(bot_id, update_id)
 );
-CREATE INDEX IF NOT EXISTS ix_tg_updates_chat ON tg_updates(chat_id, id);
 CREATE TABLE IF NOT EXISTS tg_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -35,9 +36,35 @@ class PluginStore(Storage):
     def __init__(self, path: str):
         super().__init__(path)
         self.ensure_schema(_UPDATE_SCHEMA)
+        self._migrate_updates()
+        self._exec("CREATE INDEX IF NOT EXISTS ix_tg_updates_chat ON tg_updates(bot_id, chat_id, id)")
         columns = {row["name"] for row in self._all("PRAGMA table_info(chats)")}
         if "username" not in columns:
             self._exec("ALTER TABLE chats ADD COLUMN username TEXT")
+
+    def _migrate_updates(self) -> None:
+        """Older checkouts stored every bot's updates in one table. Split them by bot id."""
+        columns = {row["name"] for row in self._all("PRAGMA table_info(tg_updates)")}
+        if "bot_id" in columns:
+            return
+        recorded = self.get_meta("bot_id")
+        if recorded and recorded.isdigit():
+            bot_id = int(recorded)
+        else:
+            bots = self._all("SELECT bot_id FROM bots")
+            bot_id = int(bots[0]["bot_id"]) if len(bots) == 1 else 0
+        self._exec("DROP INDEX IF EXISTS ix_tg_updates_chat")
+        self._exec("ALTER TABLE tg_updates RENAME TO tg_updates_old")
+        self.ensure_schema(_UPDATE_SCHEMA)
+        self._exec(
+            "INSERT INTO tg_updates("
+            "bot_id, update_id, kind, chat_id, message_id, user_id, from_owner, is_command, "
+            "ignored_command, text, payload, ts"
+            ") SELECT ?, update_id, kind, chat_id, message_id, user_id, from_owner, is_command, "
+            "ignored_command, text, payload, ts FROM tg_updates_old",
+            (bot_id,),
+        )
+        self._exec("DROP TABLE tg_updates_old")
 
     def get_meta(self, key: str) -> str | None:
         row = self._one("SELECT value FROM tg_meta WHERE key=?", (key,))
@@ -70,27 +97,32 @@ class PluginStore(Storage):
             (username, bot_id, chat_id),
         )
 
-    def add_update(self, item: NormalizedUpdate, *, from_owner: bool, ignored_command: bool, ts: float) -> int:
+    def add_update(
+        self, bot_id: int, item: NormalizedUpdate, *, from_owner: bool, ignored_command: bool, ts: float,
+    ) -> int:
         cursor = self._exec(
             "INSERT OR IGNORE INTO tg_updates("
-            "update_id, kind, chat_id, message_id, user_id, from_owner, is_command, ignored_command, text, payload, ts"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "bot_id, update_id, kind, chat_id, message_id, user_id, from_owner, is_command, "
+            "ignored_command, text, payload, ts"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                item.update_id, item.kind, item.chat_id, item.message_id, item.user_id,
+                bot_id, item.update_id, item.kind, item.chat_id, item.message_id, item.user_id,
                 int(from_owner), int(item.is_command), int(ignored_command), item.text,
                 json.dumps(item.payload, ensure_ascii=False), ts,
             ),
         )
         if cursor.rowcount == 0:
-            row = self._one("SELECT id FROM tg_updates WHERE update_id=?", (item.update_id,))
+            row = self._one(
+                "SELECT id FROM tg_updates WHERE bot_id=? AND update_id=?", (bot_id, item.update_id),
+            )
             return int(row["id"]) if row else 0
         return int(cursor.lastrowid)
 
     def list_updates(
-        self, after_id: int, limit: int, chat_id: int | None
+        self, bot_id: int, after_id: int, limit: int, chat_id: int | None
     ) -> tuple[list[dict[str, Any]], int | None]:
-        params: list[Any] = [after_id]
-        sql = "SELECT * FROM tg_updates WHERE id > ?"
+        params: list[Any] = [bot_id, after_id]
+        sql = "SELECT * FROM tg_updates WHERE bot_id = ? AND id > ?"
         if chat_id is not None:
             sql += " AND chat_id = ?"
             params.append(chat_id)
@@ -99,11 +131,11 @@ class PluginStore(Storage):
         return self._page(sql, params, limit)
 
     def read_messages(
-        self, chat_id: int, before_id: int | None, limit: int
+        self, bot_id: int, chat_id: int, before_id: int | None, limit: int
     ) -> tuple[list[dict[str, Any]], int | None]:
         marks = ",".join("?" for _ in MESSAGE_KINDS)
-        params: list[Any] = [chat_id, *sorted(MESSAGE_KINDS)]
-        sql = f"SELECT * FROM tg_updates WHERE chat_id = ? AND kind IN ({marks})"
+        params: list[Any] = [bot_id, chat_id, *sorted(MESSAGE_KINDS)]
+        sql = f"SELECT * FROM tg_updates WHERE bot_id = ? AND chat_id = ? AND kind IN ({marks})"
         if before_id is not None:
             sql += " AND id < ?"
             params.append(before_id)
@@ -137,7 +169,7 @@ class PluginStore(Storage):
         next_cursor = None
         if more and rows:
             last = rows[-1]
-            next_cursor = f"{last['last_seen']:.6f}:{last['chat_id']}"
+            next_cursor = f"{_cursor_time(last['last_seen'])}:{last['chat_id']}"
         return chats, next_cursor
 
     def find_chat_id(self, bot_id: int, chat: str) -> int | None:
@@ -174,6 +206,11 @@ class PluginStore(Storage):
         public = [_public_update(row) for row in rows]
         next_cursor = int(rows[-1]["id"]) if more and rows else None
         return public, next_cursor
+
+
+def _cursor_time(value: float) -> str:
+    """Format a timestamp so float() gets the same value back. Six decimals can round up."""
+    return format(float(value), ".17g")
 
 
 def _public_update(row: Any) -> dict[str, Any]:

@@ -65,6 +65,8 @@ class SendBudget:
         self._spent: list[float] = []
 
     def wait_seconds(self) -> int:
+        if self.max_per_hour <= 0:
+            return HOUR_SECONDS
         cutoff = self._now() - HOUR_SECONDS
         self._spent = [moment for moment in self._spent if moment > cutoff]
         if len(self._spent) < self.max_per_hour:

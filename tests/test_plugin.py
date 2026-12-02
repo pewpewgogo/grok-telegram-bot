@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -377,6 +378,111 @@ def test_config_repr_and_launcher_hide_the_token(monkeypatch):
     assert "TELEGRAM_BOT_TOKEN" not in cleaned
     assert "OTHER_COPY" not in cleaned
     assert cleaned["PATH"] == "/usr/bin"
+
+
+async def test_zero_send_budget_is_a_write_limit_not_an_error():
+    service, api, _clock = make_service(max_sends=0)
+    draft = await service.prepare_send("42", "hello", None, "plain")
+    draft_id = draft["draft"]["draft_id"]
+    assert service.prompt_for("send", draft_id, "42", "hello", "plain", None, None) is None
+    limited = await service.commit("send", draft_id, "42", "hello", "plain", None, None, "accepted")
+    assert limited.code == "WRITE_LIMIT" and limited.retry_after_seconds > 0
+    assert api.sent == []
+
+
+async def test_reaction_counts_keep_the_totals():
+    service, _api, _clock = make_service()
+    await service.ensure_ready()
+    await service.ingest({
+        "update_id": 1,
+        "message_reaction_count": {
+            "chat": {"id": 5, "type": "supergroup", "title": "Lab"},
+            "message_id": 3,
+            "date": 1,
+            "reactions": [
+                {"type": {"type": "emoji", "emoji": "👍"}, "total_count": 4},
+                {"type": {"type": "custom_emoji", "custom_emoji_id": "123"}, "total_count": 1},
+            ],
+        },
+    })
+    item = (await service.list_updates(None, 10, None))["updates"][0]
+    assert item["kind"] == "message_reaction_count"
+    assert item["text"] == "👍 4 123 1"
+    assert item["payload"]["reactions"] == [
+        {"type": "emoji", "emoji": "👍", "total_count": 4},
+        {"type": "custom_emoji", "emoji": "123", "total_count": 1},
+    ]
+
+
+async def test_chat_cursor_does_not_repeat_a_rounded_timestamp():
+    service, _api, _clock = make_service()
+    await service.ensure_ready()
+    store = service.store
+    store.remember_chat(service.bot_id, 1, "Newer", "private", "new", True)
+    store.remember_chat(service.bot_id, 2, "Older", "private", "old", True)
+    store._exec("UPDATE chats SET last_seen=? WHERE chat_id=?", (1700000001.1234567, 1))
+    store._exec("UPDATE chats SET last_seen=? WHERE chat_id=?", (1700000000.0, 2))
+    first = await service.list_chats(None, 1)
+    assert [chat["chat_id"] for chat in first["chats"]] == [1]
+    second = await service.list_chats(first["next_cursor"], 1)
+    assert [chat["chat_id"] for chat in second["chats"]] == [2]
+
+
+async def test_a_database_stays_bound_to_the_first_bot():
+    service, api, _clock = make_service()
+    await service.ensure_ready()
+    await service.ingest(text_message(1, 1, 42, "hello"))
+    service.store.set_meta(f"update_offset:{service.bot_id}", "9")
+    api.me = {"id": 2000, "is_bot": True, "first_name": "Other", "username": "other_bot"}
+    seen: list[int] = []
+
+    async def get_updates(offset, timeout, allowed_updates):
+        seen.append(offset)
+        return []
+
+    api.get_updates = get_updates
+    other = Service(service.config, api, service.store, now=lambda: 1000.0)
+    refused = await other.get_me()
+    assert isinstance(refused, ToolFailure) and refused.code == "FORBIDDEN"
+    assert "database" in refused.message.lower()
+    await other.poll_forever()
+    assert seen == []
+    assert service.store.get_meta("update_offset:2000") is None
+    kept = await service.list_updates(None, 10, None)
+    assert kept["updates"][0]["text"] == "hello"
+
+
+def test_an_older_update_table_is_kept_for_its_bot(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.executescript(
+        """
+        CREATE TABLE tg_updates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            update_id INTEGER NOT NULL UNIQUE,
+            kind TEXT NOT NULL,
+            chat_id INTEGER,
+            message_id INTEGER,
+            user_id INTEGER,
+            from_owner INTEGER NOT NULL DEFAULT 0,
+            is_command INTEGER NOT NULL DEFAULT 0,
+            ignored_command INTEGER NOT NULL DEFAULT 0,
+            text TEXT,
+            payload TEXT NOT NULL,
+            ts REAL NOT NULL
+        );
+        INSERT INTO tg_updates(update_id, kind, chat_id, text, payload, ts)
+        VALUES (4, 'message', 7, 'old hello', '{}', 1);
+        CREATE TABLE tg_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO tg_meta(key, value) VALUES ('bot_id', '1000');
+        """
+    )
+    db.close()
+    store = PluginStore(str(path))
+    kept, _cursor = store.list_updates(1000, 0, 10, None)
+    other, _cursor = store.list_updates(2000, 0, 10, None)
+    assert [item["text"] for item in kept] == ["old hello"]
+    assert other == []
 
 
 def test_allowlist_star_matches_any_chat():

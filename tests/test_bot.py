@@ -282,10 +282,101 @@ async def test_manager_registers_bot_with_owner(monkeypatch):
     token = "42424242:" + "A" * 35
     await dp.feed_update(mbot, msg_update(OWNER, OWNER, token))
     rec = st.get_bot(42424242)
-    assert rec and rec.owner_id == OWNER and rec.managed and rec.token == token
+    assert rec and rec.owner_id == OWNER and rec.managed and rec.token == token and rec.origin == "own"
     assert started == [42424242]
     assert any(isinstance(c, DeleteMessage) for c in msession.calls)   # token message deleted
     # another user can't hijack it
     await dp.feed_update(mbot, msg_update(STRANGER, STRANGER, token))
     assert st.get_bot(42424242).owner_id == OWNER
     assert "already registered" in msession.sent(STRANGER)[-1].text
+
+
+async def test_managed_bot_created_via_telegram(monkeypatch):
+    from aiogram.methods import GetManagedBotToken, ReplaceManagedBotToken
+    started = []
+
+    async def fake_start(self):
+        started.append(self.ctx.bot_id)
+    monkeypatch.setattr(Worker, "start", fake_start)
+
+    class FactorySession(FakeSession):
+        async def make_request(self, bot, method, timeout=None):
+            if isinstance(method, GetManagedBotToken):
+                self.calls.append(method)
+                return f"{method.user_id}:" + "T" * 35
+            if isinstance(method, ReplaceManagedBotToken):
+                self.calls.append(method)
+                return f"{method.user_id}:" + "N" * 35
+            return await super().make_request(bot, method, timeout)
+
+    settings = Settings(mode="managed", manager_bot_token="m", db_path=":memory:")
+    st = Storage(":memory:")
+    hub = BotHub(settings, st, FakeGrok())
+    dp, mbot = build_manager(hub, "999:" + "m" * 35)
+    ms = FactorySession(bot_id=999, username="grok_bot_father_agent")
+    mbot.session = ms
+
+    # /start shows the "create bot" button
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "/start"))
+    btn, own_btn = ms.sent(OWNER)[-1].reply_markup.keyboard[0]
+    assert btn.request_managed_bot.request_id == 1
+    assert btn.request_managed_bot.suggested_username.endswith("bot")
+    assert own_btn.text == "🔑 Use my own bot" and own_btn.request_managed_bot is None
+
+    def managed_update(user_id, bot_id):
+        return Update.model_validate({"update_id": next(_ids), "managed_bot": {
+            "user": {"id": user_id, "is_bot": False, "first_name": "Owner"},
+            "bot": {"id": bot_id, "is_bot": True, "first_name": "G", "username": "owner_grok_bot"}}})
+
+    await dp.feed_update(mbot, managed_update(OWNER, 777000111))
+    rec = st.get_bot(777000111)
+    assert rec.owner_id == OWNER and rec.token == "777000111:" + "T" * 35 and rec.managed
+    assert rec.origin == "managed"
+    assert started == [777000111]
+    assert "is live" in ms.sent(OWNER)[-1].text
+
+    # ownership transferred in Telegram -> new owner takes over
+    await dp.feed_update(mbot, managed_update(STRANGER, 777000111))
+    assert st.get_bot(777000111).owner_id == STRANGER
+
+    # token rotation from /mybots, only by the current owner
+    await dp.feed_update(mbot, cb_update(OWNER, "m:token:777000111"))
+    assert not any(isinstance(c, ReplaceManagedBotToken) for c in ms.calls)
+    await dp.feed_update(mbot, cb_update(STRANGER, "m:token:777000111"))
+    assert st.get_bot(777000111).token == "777000111:" + "N" * 35
+
+
+async def test_manager_own_bot_option_and_mybots(monkeypatch):
+    async def fake_start(self):
+        pass
+    monkeypatch.setattr(Worker, "start", fake_start)
+    settings = Settings(mode="managed", manager_bot_token="m", db_path=":memory:")
+    st = Storage(":memory:")
+    hub = BotHub(settings, st, FakeGrok(), bot_kwargs={"session": FakeSession(bot_id=42424242, username="mine_bot")})
+    dp, mbot = build_manager(hub, "999:" + "m" * 35)
+    ms = FakeSession(bot_id=999, username="grok_bot_father_agent")
+    mbot.session = ms
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "🔑 Use my own bot"))
+    assert "@BotFather" in ms.sent(OWNER)[-1].text
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "/ownbot"))
+    assert "@BotFather" in ms.sent(OWNER)[-1].text
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "42424242:" + "A" * 35))
+    st.upsert_bot(777, "777:" + "T" * 35, "made_bot", OWNER, managed=True, origin="managed")
+    await dp.feed_update(mbot, msg_update(OWNER, OWNER, "/mybots"))
+    out = ms.sent(OWNER)[-1]
+    assert "@mine_bot · your own bot" in out.text and "@made_bot · created here" in out.text
+    datas = {b.callback_data for row in out.reply_markup.inline_keyboard for b in row}
+    assert "m:token:777" in datas and "m:token:42424242" not in datas
+
+
+def test_storage_migrates_old_db(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.executescript("""CREATE TABLE bots (bot_id INTEGER PRIMARY KEY, token TEXT NOT NULL, username TEXT,
+        owner_id INTEGER, claim_code TEXT, managed INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+        system_prompt TEXT, xai_api_key TEXT, auto_draft INTEGER NOT NULL DEFAULT 1,
+        group_mode TEXT NOT NULL DEFAULT 'mentions', created_at REAL NOT NULL);
+        INSERT INTO bots(bot_id, token, owner_id, managed, created_at) VALUES (5, 't', 1, 1, 0);""")
+    db.commit(); db.close()
+    assert Storage(str(path)).get_bot(5).origin == "own"
